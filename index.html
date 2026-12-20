@@ -425,6 +425,9 @@ function initAudio(){
       const g=c.createGain();g.gain.value=0;src.connect(f);f.connect(g);
       if(c.createStereoPanner){const pn=c.createStereoPanner();pn.pan.value=side;g.connect(pn);pn.connect(A.m)}else g.connect(A.m);
       src.start(0,Math.random()*2);A.crowd.push({g,f})}
+    /* 常設ループ: 呼吸とボール転がり。生成は一度だけ、以後はgain/frequency更新のみ */
+    A.breath=loopNoise('bandpass',700,.6);
+    A.roll=loopNoise('lowpass',420,.7);
     if(c.state==='suspended')c.resume();
   }catch(e){A.c=null}
 }
@@ -432,15 +435,35 @@ function pan(x,y,h,model){const p=A.c.createPanner();p.panningModel=model||'HRTF
 function setP(p,x,y,h){if(p.positionX){p.positionX.value=x;p.positionY.value=h;p.positionZ.value=y}else p.setPosition(x,h,y)}
 let burstWin=0,burstN=0;
 function burst(x,y,h,vol,fType,freq,dur,q,model){if(!A.c)return;const c=A.c,t=c.currentTime;if(t-burstWin>.1){burstWin=t;burstN=0}if(++burstN>8)return;const s=c.createBufferSource();s.buffer=A.n;const f=c.createBiquadFilter();f.type=fType;f.frequency.value=freq;f.Q.value=q||1;const g=c.createGain();g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);const p=pan(x,y,h,model);s.connect(f);f.connect(g);g.connect(p);p.connect(A.m);s.start(t,Math.random()*2,dur+.05)}
+function loopNoise(type,freq,q){const c=A.c,s=c.createBufferSource();s.buffer=A.n;s.loop=true;
+  const f=c.createBiquadFilter();f.type=type;f.frequency.value=freq;f.Q.value=q;
+  const g=c.createGain();g.gain.value=0;s.connect(f);f.connect(g);g.connect(A.m);
+  s.start(0,Math.random()*2);return{f,g}}
+/* 自分の音専用: HRTFを使わない軽い一発音（定位は左右の振りだけ） */
+function burstSelf(vol,fType,freq,dur,panV){if(!A.c)return;const c=A.c,t=c.currentTime,s=c.createBufferSource();s.buffer=A.n;
+  const f=c.createBiquadFilter();f.type=fType;f.frequency.value=freq;
+  const g=c.createGain();g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);
+  s.connect(f);f.connect(g);
+  if(c.createStereoPanner){const p=c.createStereoPanner();p.pan.value=panV||0;g.connect(p);p.connect(A.m)}else g.connect(A.m);
+  s.start(t,Math.random()*2,dur+.05)}
 function thump(x,y,vol,f0){if(!A.c)return;const c=A.c,t=c.currentTime,o=c.createOscillator(),g=c.createGain(),p=pan(x,y,.2);o.frequency.setValueAtTime(f0,t);o.frequency.exponentialRampToValueAtTime(45,t+.11);g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+.18);o.connect(g);g.connect(p);p.connect(A.m);o.start(t);o.stop(t+.2);burst(x,y,.2,vol*.5,'lowpass',1800,.06)}
 function audioFrame(dt){
   if(!A.c||!R)return;const L=A.c.listener,y=R.you,ha=headAng(),fx=Math.cos(ha),fz=Math.sin(ha);
   if(L.positionX){L.positionX.value=y.x;L.positionY.value=EYE;L.positionZ.value=y.y;L.forwardX.value=fx;L.forwardY.value=0;L.forwardZ.value=fz;L.upX.value=0;L.upY.value=1;L.upZ.value=0}else{L.setPosition(y.x,EYE,y.y);L.setOrientation(fx,0,fz,0,1,0)}
   A.cheer=Math.max(0,A.cheer-dt*.35);U.uA.value=.1+A.cheer*1.2;
+  /* 自分の足音: 進んだ距離で歩調を決める。積算は間引き前に毎フレーム */
+  A.stepPh=(A.stepPh||0)+(R.selfSp||0)*dt;
+  if(A.stepPh>1.55){A.stepPh=0;A.stepSide=-(A.stepSide||1);burstSelf(.16,'lowpass',900,.07,A.stepSide*.35)}
   A.frame=(A.frame||0)+1;if(A.frame%3)return;
   const now=A.c.currentTime;
   A.crowd.forEach((c,i)=>{c.g.gain.setTargetAtTime(.055+.018*Math.sin(R.t*.31+i*1.7)+A.cheer*.16,now,.12);
     c.f.frequency.setTargetAtTime(560+A.cheer*520+i*40,now,.12)});
+  /* 呼吸: 判断中だけ前に出す（既存の心音と重ねて身体感を戻す） */
+  if(A.breath)A.breath.g.gain.setTargetAtTime(R.phase==='decide'?.05+.035*Math.sin(R.t*2.6):.012,now,.2);
+  /* ボール転がり: パス中のみ距離で減衰。到達タイミングの手がかり */
+  if(A.roll){const roll=R.phase==='pass'?clamp(.5/(1+dist(R.ball,y)*.55),0,.28):0;
+    A.roll.g.gain.setTargetAtTime(roll,now,.05);
+    A.roll.f.frequency.setTargetAtTime(300+roll*900,now,.05)}
 }
 let voiceT=0;
 function say(who,text){
