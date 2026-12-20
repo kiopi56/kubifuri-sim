@@ -116,7 +116,7 @@ body.imm .res{position:fixed;left:50%;transform:translateX(-50%);bottom:8px;z-in
     <div class="s2" id="s2" hidden><canvas id="cv" aria-label="記憶マップ"></canvas></div>
     <div class="ov" id="ov">
       <h2>見ていない場所は、記憶でしかない。</h2>
-      <p>あなたは中盤。パスを受けて、つなぐ。これを3〜5回続ける。背中側は首を振らないと見えず、受けた瞬間は「記憶」だけでプレーを選ぶ。イヤホン推奨（足音と声の方向が分かる）。</p>
+      <p>あなたは中盤。パスを受けて、つなぐ。これを3〜5回続ける。背中側は首を振らないと見えず、受けた瞬間は「記憶」だけでプレーを選ぶ。イヤホン推奨（足音と声の方向が分かる）。音が出ます（消音スイッチを確認）。</p>
       <div class="lv" id="lv">
         <button data-l="easy">初級</button><button data-l="mid" class="on">中級</button><button data-l="hard">上級</button>
       </div>
@@ -179,7 +179,7 @@ body.imm .res{position:fixed;left:50%;transform:translateX(-50%);bottom:8px;z-in
 <script>
 {
 const $=id=>document.getElementById(id);
-const cv=$('cv'),ctx=cv.getContext('2d'),v3=$('v3');
+const cv=$('cv'),ctx=cv.getContext('2d'),v3=$('v3'),elS3=$('s3'),elS2=$('s2'),elNeedle=$('needle');
 const W=40,H=54,D2R=Math.PI/180,EYE=1.66;
 const PB={x0:-12,x1:52,y0:-30,y1:68};
 const LV={
@@ -203,6 +203,7 @@ const T3=window.THREE;
 let renderer=null,scene,cam,ballMesh,ballSh,rt,bA,bB,pScene,pCam,quad,M_bright,M_blur,M_comp,selfH,useDepth=false,bloomOn=true;
 const U={uT:{value:0},uA:{value:.12}};
 const TOWERS=[[-34,-52],[74,-52],[-34,92],[74,92]],TOWER_H=42;
+const _ballAxis=new T3.Vector3();
 const col=h=>new T3.Color(h).convertSRGBToLinear();
 function tex(c,srgb=true){const t=new T3.CanvasTexture(c);if(srgb)t.encoding=T3.sRGBEncoding;t.anisotropy=renderer.capabilities.getMaxAnisotropy();return t}
 const PX0=-20,PY0=-40,PW=80,PH=120;
@@ -318,6 +319,7 @@ function buildWorld(){
   ballSh=fakeShadows();ballSh.children.forEach(m=>m.material=SHM);
   initHG();selfH=makeHuman('T',0,1,true);
   buildPost();
+  try{renderer.compile(scene,cam);postRender()}catch(e){}
   const ro3=new ResizeObserver(size3);ro3.observe(v3);size3();
 }
 function buildPost(){
@@ -409,23 +411,36 @@ function poseHuman(h,dt,sp,o){
 /* ================= AUDIO ================= */
 const A={c:null,cheer:0};
 function initAudio(){
-  if(A.c){if(A.c.resume)A.c.resume();return}
-  try{const c=new(window.AudioContext||window.webkitAudioContext)();A.c=c;A.m=c.createGain();A.m.gain.value=.9;A.m.connect(c.destination);
+  if(A.c){if(A.c.state==='suspended')A.c.resume();return}
+  try{const c=new(window.AudioContext||window.webkitAudioContext)();A.c=c;
+    const comp=c.createDynamicsCompressor();comp.threshold.value=-18;comp.ratio.value=6;comp.attack.value=.01;comp.release.value=.25;comp.connect(c.destination);
+    A.m=c.createGain();A.m.gain.value=.9;A.m.connect(comp);
     const len=c.sampleRate*3,buf=c.createBuffer(1,len,c.sampleRate),d=buf.getChannelData(0);let b0=0,b1=0,b2=0;
     for(let i=0;i<len;i++){const w=Math.random()*2-1;b0=.997*b0+w*.03;b1=.985*b1+w*.06;b2=.95*b2+w*.12;d[i]=(b0+b1+b2+w*.05)*.6}
     A.n=buf;A.crowd=[];
-    for(const [x,y] of [[-30,20],[70,20],[20,-48],[20,88]]){const s=c.createBufferSource();s.buffer=buf;s.loop=true;s.playbackRate.value=rnd(.85,1.1);const f=c.createBiquadFilter();f.type='bandpass';f.frequency.value=rnd(550,800);f.Q.value=.5;const g=c.createGain();g.gain.value=0;const p=pan(x,y,8,'equalpower');s.connect(f);f.connect(g);g.connect(p);p.connect(A.m);s.start(0,Math.random()*2);A.crowd.push({g,f})}
+    /* 観客は遠くの点音源ではなく包む環境音。距離減衰を通さず左右に振って直接マスターへ
+       （旧: 50-72m先の点音源で実効-36dB、スマホでは無音同等だった） */
+    for(const side of [-.7,-.25,.25,.7]){const src=c.createBufferSource();src.buffer=buf;src.loop=true;src.playbackRate.value=rnd(.85,1.1);
+      const f=c.createBiquadFilter();f.type='bandpass';f.frequency.value=rnd(500,750);f.Q.value=.45;
+      const g=c.createGain();g.gain.value=0;src.connect(f);f.connect(g);
+      if(c.createStereoPanner){const pn=c.createStereoPanner();pn.pan.value=side;g.connect(pn);pn.connect(A.m)}else g.connect(A.m);
+      src.start(0,Math.random()*2);A.crowd.push({g,f})}
+    if(c.state==='suspended')c.resume();
   }catch(e){A.c=null}
 }
 function pan(x,y,h,model){const p=A.c.createPanner();p.panningModel=model||'HRTF';p.distanceModel='inverse';p.refDistance=2.5;p.rolloffFactor=1.1;setP(p,x,y,h);return p}
 function setP(p,x,y,h){if(p.positionX){p.positionX.value=x;p.positionY.value=h;p.positionZ.value=y}else p.setPosition(x,h,y)}
-function burst(x,y,h,vol,fType,freq,dur,q){if(!A.c)return;const c=A.c,t=c.currentTime,s=c.createBufferSource();s.buffer=A.n;const f=c.createBiquadFilter();f.type=fType;f.frequency.value=freq;f.Q.value=q||1;const g=c.createGain();g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);const p=pan(x,y,h);s.connect(f);f.connect(g);g.connect(p);p.connect(A.m);s.start(t,Math.random()*2,dur+.05)}
+let burstWin=0,burstN=0;
+function burst(x,y,h,vol,fType,freq,dur,q,model){if(!A.c)return;const c=A.c,t=c.currentTime;if(t-burstWin>.1){burstWin=t;burstN=0}if(++burstN>8)return;const s=c.createBufferSource();s.buffer=A.n;const f=c.createBiquadFilter();f.type=fType;f.frequency.value=freq;f.Q.value=q||1;const g=c.createGain();g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);const p=pan(x,y,h,model);s.connect(f);f.connect(g);g.connect(p);p.connect(A.m);s.start(t,Math.random()*2,dur+.05)}
 function thump(x,y,vol,f0){if(!A.c)return;const c=A.c,t=c.currentTime,o=c.createOscillator(),g=c.createGain(),p=pan(x,y,.2);o.frequency.setValueAtTime(f0,t);o.frequency.exponentialRampToValueAtTime(45,t+.11);g.gain.setValueAtTime(vol,t);g.gain.exponentialRampToValueAtTime(.001,t+.18);o.connect(g);g.connect(p);p.connect(A.m);o.start(t);o.stop(t+.2);burst(x,y,.2,vol*.5,'lowpass',1800,.06)}
 function audioFrame(dt){
   if(!A.c||!R)return;const L=A.c.listener,y=R.you,ha=headAng(),fx=Math.cos(ha),fz=Math.sin(ha);
   if(L.positionX){L.positionX.value=y.x;L.positionY.value=EYE;L.positionZ.value=y.y;L.forwardX.value=fx;L.forwardY.value=0;L.forwardZ.value=fz;L.upX.value=0;L.upY.value=1;L.upZ.value=0}else{L.setPosition(y.x,EYE,y.y);L.setOrientation(fx,0,fz,0,1,0)}
   A.cheer=Math.max(0,A.cheer-dt*.35);U.uA.value=.1+A.cheer*1.2;
-  A.crowd.forEach((c,i)=>{c.g.gain.value=(.35+.12*Math.sin(R.t*.31+i*1.7)+A.cheer*1.1);c.f.frequency.value=600+A.cheer*500+i*40});
+  A.frame=(A.frame||0)+1;if(A.frame%3)return;
+  const now=A.c.currentTime;
+  A.crowd.forEach((c,i)=>{c.g.gain.setTargetAtTime(.055+.018*Math.sin(R.t*.31+i*1.7)+A.cheer*.16,now,.12);
+    c.f.frequency.setTargetAtTime(560+A.cheer*520+i*40,now,.12)});
 }
 let voiceT=0;
 function say(who,text){
@@ -465,6 +480,7 @@ function newSeq(){
   for(const e of R.ents){if(e.role==='main'||e.role==='mark'||e.role==='press'||e.role==='block'){e.x=e.tx;e.y=e.ty}}
   for(const m of O.filter(o=>o.role==='mark')){setMark(m);m.x=m.tx;m.y=m.ty}
   if(scene){let si=0;for(const e of R.ents){e.h=makeHuman(e.kit||e.team,e.num||((Math.random()*20+2)|0),si++ +((Math.random()*5)|0),false,e.team==='T'?e.lab:null);e.h.yaw=Math.atan2(cb.x-e.x,cb.y-e.y)}}
+  if(renderer){try{renderer.compile(scene,cam)}catch(e){}}
   R.h0=(Math.random()<.5?-1:1)*165;R.headOff=R.h0;
   $('ov').hidden=true;$('res').hidden=true;document.body.classList.remove('rs');$('ctrl').hidden=false;view('3d');
   $('hint').hidden=!(document.body.classList.contains('imm')&&innerHeight>innerWidth);setTimeout(()=>{$('hint').hidden=true},3500);
@@ -673,10 +689,10 @@ function render3D(dt,now){
       h.scanT-=dt;let look=wrap(Math.atan2(R.ball.x-e.x,R.ball.y-e.y)-h.yaw);if(h.scanT<0){look+=e.team==='T'?1.5*(h.seed>4.5?1:-1):0;if(h.scanT<-.45)h.scanT=rnd(2,5)}o.look=look;
       poseHuman(h,dt,sp,o);placeShadows(h.shd,e.x,e.y,1.85);
       if(h.lab)h.lab.visible=OPT.labels;
-      if(A.c&&sp>1&&dist(e,y)<20){const k=Math.floor(h.ph/Math.PI);if(k!==h.k){h.k=k;const boost=e.role==='press'?1.8:1;burst(e.x,e.y,.05,clamp(sp/7,.12,.9)*.9*boost,'bandpass',e.role==='press'?200:260,.08,1.2)}}
+      if(A.c&&sp>1&&dist(e,y)<20){const k=Math.floor(h.ph/Math.PI);if(k!==h.k){h.k=k;const boost=e.role==='press'?1.8:1;burst(e.x,e.y,.05,clamp(sp/7,.12,.9)*.9*boost,'bandpass',e.role==='press'?200:260,.08,1.2,e.role==='press'?'HRTF':'equalpower')}}
     }
     const b=R.ball,bx=ballMesh.position.x,bz=ballMesh.position.z,mdx=b.x-bx,mdz=b.y-bz,md=Math.hypot(mdx,mdz);
-    if(md>1e-4&&md<3){ballMesh.rotateOnWorldAxis(new T3.Vector3(mdz/md,0,-mdx/md),md/.11)}ballMesh.position.set(b.x,.11,b.y);placeShadows(ballSh,b.x,b.y,.22);
+    if(md>1e-4&&md<3){ballMesh.rotateOnWorldAxis(_ballAxis.set(mdz/md,0,-mdx/md),md/.11)}ballMesh.position.set(b.x,.11,b.y);placeShadows(ballSh,b.x,b.y,.22);
     const ba=bodyAng(),ha=headAng();
     selfH.root.position.set(y.x,0,y.y);selfH.yaw=Math.atan2(Math.cos(ba),Math.sin(ba));selfH.root.rotation.y=selfH.yaw;selfH.hips.rotation.y=R.headOff*D2R*-.3;
     R.trapT=Math.max(0,(R.trapT||0)-dt);poseHuman(selfH,dt,R.selfSp||0,R.trapT>0||(dist(R.ball,y)<1.4&&ph==='pass')?{trap:1}:{});placeShadows(selfH.shd,y.x,y.y,1.85);
@@ -690,7 +706,7 @@ function render3D(dt,now){
     cam.rotateZ(clamp(-R.hv*.00018,-.07,.07)+Math.sin(t*1.7)*.003);
     M_comp.uniforms.mb.value=clamp(R.hv/850,-1,1)*.03;
     M_comp.uniforms.fD.value=w>.5?Math.max(1,bd):clamp(EYE/Math.tan(Math.max(.03,-R.pitch)),3,45);
-    $('needle').style.transform='rotate('+R.headOff+'deg)';
+    elNeedle.style.transform='rotate('+R.headOff+'deg)';
   }else{cam.position.set(20,EYE,16);cam.lookAt(20,1.2,40);M_comp.uniforms.mb.value=0;M_comp.uniforms.fD.value=20}
   M_comp.uniforms.pb.value=OPT.blur?1:0;M_comp.uniforms.tm.value=(now/1000)%10;
   postRender();
@@ -749,7 +765,8 @@ addEventListener('keydown',e=>{if(e.key==='ArrowLeft'){holdL=true;$('bl').classL
 addEventListener('keyup',e=>{if(e.key==='ArrowLeft'){holdL=false;$('bl').classList.remove('on')}else if(e.key==='ArrowRight'){holdR=false;$('br').classList.remove('on')}});
 $('lv').addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;level=b.dataset.l;for(const x of $('lv').children)x.classList.toggle('on',x===b)});
 $('oVoice').addEventListener('change',e=>{OPT.voice=e.target.checked});$('oBlur').addEventListener('change',e=>{OPT.blur=e.target.checked});$('oLab').addEventListener('change',e=>{OPT.labels=e.target.checked});
-function unlock(){initAudio();if(OPT.voice&&window.speechSynthesis){try{const u=new SpeechSynthesisUtterance(' ');u.volume=0;speechSynthesis.speak(u)}catch(e){}}}
+function unlock(){initAudio();if(A.c&&A.c.state==='suspended')A.c.resume();if(OPT.voice&&window.speechSynthesis){try{speechSynthesis.getVoices()}catch(e){}}}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&A.c&&A.c.state==='suspended')A.c.resume()});
 function setImm(on){document.body.classList.toggle('imm',on);if(!on)$('hint').hidden=true;setTimeout(()=>{size3();resize2()},50)}
 $('startImm').addEventListener('click',()=>{unlock();setImm(true);newSeq()});
 $('start').addEventListener('click',()=>{unlock();setImm(false);newSeq()});
@@ -761,9 +778,9 @@ if(!T3){$('s3').insertAdjacentHTML('beforeend','<p class="err">3D表示ライブ
 else{try{buildWorld()}catch(err){renderer=null;$('s3').insertAdjacentHTML('beforeend','<p class="err">3D表示を開始できませんでした（WebGL非対応の可能性）。</p>');console.error(err)}}
 renderSess();resize2();
 let last=performance.now(),qN=0,qS=0,qDone=false;
-function quality(dt){if(qDone||!renderer||!R||$('s3').hidden)return;qN++;qS+=dt;if(qN<120)return;qDone=true;if(qS/qN>.028){renderer.setPixelRatio(1);renderer.shadowMap.enabled=false;bloomOn=false;scene.traverse(o=>{if(o.material)o.material.needsUpdate=true});size3()}}
+function quality(dt){if(qDone||!renderer||!R||elS3.hidden)return;qN++;if(qN<=45)return;qS+=dt;if(qN<165)return;qDone=true;if(qS/120>.028){bloomOn=false;if(renderer.getPixelRatio()>1){renderer.setPixelRatio(1);size3()}}}
 function frame(now){const dt=Math.min(.05,(now-last)/1000);last=now;quality(dt);
-  try{if(R)update(dt);if(!$('s3').hidden)render3D(dt,now);if(!$('s2').hidden)draw2D();audioFrame(dt)}catch(err){console.error(err)}
+  try{if(R)update(dt);if(!elS3.hidden)render3D(dt,now);if(!elS2.hidden)draw2D();audioFrame(dt)}catch(err){console.error(err)}
   requestAnimationFrame(frame)}
 requestAnimationFrame(frame);
 window.__dbg=()=>R&&{phase:R.phase,k:R.seq.k,total:R.seq.total,you:R.you,pp:R.map?{x:(R.passer.x-R.map.x0)*scale,y:(R.passer.y-R.map.y0)*scale}:null,tm:R.map?R.T.filter(t=>t.mR&&t!==R.passer&&t.role==='main').map(t=>({x:(t.mR.x-R.map.x0)*scale,y:(t.mR.y-R.map.y0)*scale})):[],yp:R.map?{x:(R.you.x-R.map.x0)*scale,y:(R.you.y-R.map.y0)*scale}:null,out:R.out&&R.out.title};
